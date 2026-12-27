@@ -2,3 +2,6 @@
 *.pid
 config.json
 __pycache__/
+build/
+*.apk
+*.idsig
