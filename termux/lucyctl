@@ -1,0 +1,53 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Lucy v2.0 - control del daemon en segundo plano
+DIR="$HOME/lucy-termux"
+CFG="$HOME/.lucy/config.json"
+PORT=$(grep -o '"port"[[:space:]]*:[[:space:]]*[0-9]*' "$CFG" 2>/dev/null | grep -o '[0-9]*' | head -1)
+PORT=${PORT:-8768}
+
+start() {
+  if curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+    echo "Lucy ya está activa en 127.0.0.1:$PORT"
+    return 0
+  fi
+  command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock
+  nohup python3 "$DIR/lucy.py" >> "$HOME/.lucy/stdout.log" 2>&1 &
+  echo $! > "$HOME/.lucy/lucy.pid"
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.5
+    curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && {
+      echo "Lucy v2.0 activa en segundo plano (127.0.0.1:$PORT) 🤍"
+      return 0
+    }
+  done
+  echo "No arrancó; revisa ~/.lucy/stdout.log"
+  return 1
+}
+
+stop() {
+  curl -fsS "http://127.0.0.1:$PORT/stop" >/dev/null 2>&1
+  sleep 0.5
+  command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock
+  echo "Lucy detenida"
+}
+
+status() {
+  curl -fsS "http://127.0.0.1:$PORT/health" || echo "Lucy no está corriendo"
+  echo
+}
+
+ask() {
+  curl -fsS --get --data-urlencode "text=$*" "http://127.0.0.1:$PORT/ask"
+  echo
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status ;;
+  ask) shift; ask "$@" ;;
+  logs) tail -n 40 "$HOME/.lucy/lucy.log" 2>/dev/null ;;
+  config) cat "$CFG" 2>/dev/null ;;
+  *) echo "Uso: lucyctl {start|stop|restart|status|ask <texto>|logs|config}" ;;
+esac

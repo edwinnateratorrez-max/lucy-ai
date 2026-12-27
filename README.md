@@ -2,6 +2,13 @@
 
 Asistente de IA para Android, creada con cariño, claridad y honestidad.
 
+## Versiones
+- **v2.0 (nuevo código, siempre en segundo plano):** daemon en Python dentro de
+  **Termux**, con wake lock, notificación persistente, arranque automático y
+  servidor local `127.0.0.1:8768` → [`termux/README.md`](termux/README.md).
+  Descarga: [`lucy-termux-v2.0.zip`](https://github.com/edwinnateratorrez-max/lucy-ai/releases/download/v2.0/lucy-termux-v2.0.zip)
+- **v1.0:** app Android APK (`lucy-ai-v1.0.apk`), instrucciones abajo.
+
 ## Instalación
 1. Descarga `lucy-ai-v1.0.apk` desde la pestaña **Releases** de este repositorio.
 2. Ábrelo en el teléfono y pulsa **Instalar** (Android pedirá Permitir instalación desde esta fuente si es la primera vez).

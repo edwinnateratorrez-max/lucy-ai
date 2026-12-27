@@ -1,0 +1,4 @@
+*.log
+*.pid
+config.json
+__pycache__/
