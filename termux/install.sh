@@ -17,13 +17,14 @@ ln -sf "$DIR/lucyctl" "$PREFIX/bin/lucyctl"
 if [ ! -f "$HOME/.lucy/config.json" ]; then
   cat > "$HOME/.lucy/config.json" <<'EOF'
 {
-  "engine": "local",
+  "engine": "gemini",
   "port": 8768,
   "gemini_key": "",
   "gemini_model": "gemini-2.0-flash",
   "openai_key": "",
   "openai_base": "https://api.openai.com/v1",
-  "openai_model": "gpt-4o-mini"
+  "openai_model": "gpt-4o-mini",
+  "voice": false
 }
 EOF
   chmod 600 "$HOME/.lucy/config.json"

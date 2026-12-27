@@ -1,12 +1,14 @@
 # Lucy 🤍
 
-Asistente de IA para Android, creada con cariño, claridad y honestidad.
+Asistente de IA para Android con una interfaz moderna tipo Gemini y ejecución
+persistente en segundo plano mediante un servicio foreground.
 
 ## Versiones
-- **v2.0 (nuevo código, siempre en segundo plano):** daemon en Python dentro de
-  **Termux**, con wake lock, notificación persistente, arranque automático y
+- **v2.1 (nuevo código, siempre en segundo plano, estilo Gemini):** daemon en
+  Python dentro de **Termux**, con wake lock, notificación persistente, arranque
+  automático, chat web estilo Gemini, voz, cámara/Gemini Vision, memoria y
   servidor local `127.0.0.1:8768` → [`termux/README.md`](termux/README.md).
-  Descarga: [`lucy-termux-v2.0.zip`](https://github.com/edwinnateratorrez-max/lucy-ai/releases/download/v2.0/lucy-termux-v2.0.zip)
+  Descarga: [`lucy-termux-v2.1.zip`](https://github.com/edwinnateratorrez-max/lucy-ai/releases/download/v2.1/lucy-termux-v2.1.zip)
 - **v1.0:** app Android APK (`lucy-ai-v1.0.apk`), instrucciones abajo.
 
 ## Instalación

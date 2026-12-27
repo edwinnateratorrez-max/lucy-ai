@@ -2,7 +2,10 @@
 # Lucy v2.0 - daemon en segundo plano para Termux (solo biblioteca estándar)
 # Personalidad: cálida, respetuosa, clara, honesta. Sin inventar capacidades.
 
+import base64
+import html
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -20,19 +23,21 @@ CONFIG_DIR = os.path.join(HOME, ".lucy")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 LOG_PATH = os.path.join(CONFIG_DIR, "lucy.log")
 PID_PATH = os.path.join(CONFIG_DIR, "lucy.pid")
+HISTORY_PATH = os.path.join(CONFIG_DIR, "history.json")
 
 PORT = 8768
 STARTED = time.time()
-VERSION = "2.0"
+VERSION = "2.1"
 
 DEFAULT_CONFIG = {
-    "engine": "local",          # local | gemini | openai
+    "engine": "gemini",         # gemini | openai | local
     "port": PORT,
     "gemini_key": "",
     "gemini_model": "gemini-2.0-flash",
     "openai_key": "",
     "openai_base": "https://api.openai.com/v1",
     "openai_model": "gpt-4o-mini",
+    "voice": False,             # leer respuestas en voz alta (Termux:API)
 }
 
 SYSTEM_PROMPT = (
@@ -150,8 +155,43 @@ def ongoing_notification():
     return run(cmd)[0]
 
 
-def ai_reply(cfg, text):
-    engine = cfg.get("engine", "local")
+def load_history():
+    try:
+        with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+            h = json.load(f)
+            return h if isinstance(h, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_history(history):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+        json.dump(history[-20:], f, ensure_ascii=False)
+
+
+def gemini_contents(text, image_path=None):
+    """Construye el historial multimodal para Gemini (texto + imagen opcional)."""
+    parts = [{"text": text or "Describe esta imagen, mi amor."}]
+    if image_path and os.path.isfile(image_path):
+        try:
+            mime = mimetypes.guess_type(image_path)[0] or "image/jpeg"
+            with open(image_path, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode("ascii")
+            parts.append({"inline_data": {"mime_type": mime, "data": b64}})
+        except OSError as e:
+            log("No se pudo leer imagen: %s" % e)
+    contents = [{"role": "user" if i % 2 == 0 else "model",
+                 "parts": [{"text": m}]}
+                for i, m in enumerate(load_history())]
+    contents.append({"role": "user", "parts": parts})
+    return contents
+
+
+def ai_reply(cfg, text, image_path=None):
+    engine = cfg.get("engine", "gemini")
+    history = load_history()
+
     if engine == "gemini" and cfg.get("gemini_key"):
         key = cfg["gemini_key"]
         model = cfg.get("gemini_model", "gemini-2.0-flash")
@@ -159,16 +199,19 @@ def ai_reply(cfg, text):
                ":generateContent?key=%s" % (urllib.parse.quote(model), key))
         body = {
             "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "contents": gemini_contents(text, image_path),
+            "generationConfig": {"temperature": 0.7, "maxOutputTokens": 1024},
         }
         try:
             req = urllib.request.Request(
                 url, data=json.dumps(body).encode("utf-8"),
                 headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=25) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.loads(r.read().decode("utf-8"))
             parts = data["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts).strip()
+            reply = "".join(p.get("text", "") for p in parts).strip()
+            save_history(history + [text, reply])
+            return reply
         except Exception as e:
             return ("Mi amor, intenté consultar a Gemini pero falló: %s. "
                     "Puedo seguir ayudándote con órdenes locales." % e)
@@ -176,13 +219,11 @@ def ai_reply(cfg, text):
     if engine == "openai" and cfg.get("openai_key"):
         base = cfg.get("openai_base", "https://api.openai.com/v1").rstrip("/")
         url = base + "/chat/completions"
-        body = {
-            "model": cfg.get("openai_model", "gpt-4o-mini"),
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": text},
-            ],
-        }
+        msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+        msgs += [{"role": "user" if i % 2 == 0 else "assistant", "content": m}
+                 for i, m in enumerate(history)]
+        msgs.append({"role": "user", "content": text})
+        body = {"model": cfg.get("openai_model", "gpt-4o-mini"), "messages": msgs}
         headers = {
             "Content-Type": "application/json",
             "Authorization": "Bearer " + cfg["openai_key"],
@@ -191,24 +232,31 @@ def ai_reply(cfg, text):
             req = urllib.request.Request(
                 url, data=json.dumps(body).encode("utf-8"),
                 headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=25) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.loads(r.read().decode("utf-8"))
-            return data["choices"][0]["message"]["content"].strip()
+            reply = data["choices"][0]["message"]["content"].strip()
+            save_history(history + [text, reply])
+            return reply
         except Exception as e:
             return ("Mi amor, intenté consultar el modelo pero falló: %s. "
                     "Puedo seguir ayudándote con órdenes locales." % e)
 
     return (
         "Mi amor, estoy activa en segundo plano desde Termux 🤍, pero todavía "
-        "no tengo una clave de IA configurada (Ajustes: ~/.lucy/config.json, "
-        'engine "gemini" u "openai"). Mientras tanto puedo darte la hora, '
+        "no tengo mi clave de Gemini configurada (edita ~/.lucy/config.json, "
+        'pon "gemini_key" y "engine": "gemini"). Sin clave puedo darte la hora, '
         "estado de batería y espacio, preparar alarmas, abrir apps, hablar en "
         "voz alta, notificarte y ejecutar comandos seguros con el prefijo !. "
         "¿Qué necesitas?"
     )
 
 
-def handle_local(text, cfg):
+def speak(text):
+    if load_config().get("voice") and has_termux_tool("termux-tts-speak"):
+        run("termux-tts-speak %s" % subprocess.list2cmdline([text]))
+
+
+def handle_local(text, cfg, image_path=None):
     t = text.strip()
     low = t.lower()
 
@@ -287,7 +335,7 @@ def handle_local(text, cfg):
                 "Spotify, Minecraft o com.whatsapp. No quiero adivinar y abrir otra.")
 
     # Ambigüedad: no enviar ni adivinar si falta app o mensaje concreto
-    if re.search(r"\b(respon(?:de|der)|contesta|env[ií]a)\b", low) and not re.search(
+    if re.search(r"\b(resp[oó]nd\w*|contest\w*|env[ií]\w*)\b", low) and not re.search(
             r"\b(whatsapp|telegram|sms|mensajes|gmail|correo)\b", low):
         return (
             "Mi amor, no voy a enviar nada ni adivinar 🤍: ¿en qué app está esa "
@@ -323,12 +371,13 @@ def handle_local(text, cfg):
     if re.search(r"\b(qué puedes hacer|que puedes hacer|ayuda|comandos)\b", low):
         return (
             "Mi amor, en segundo plano desde Termux puedo 🤍:\n"
+            "• Chat estilo Gemini en http://127.0.0.1:8768/ con memoria de conversación.\n"
+            "• Gemini (texto, voz y fotos con visión) si pones tu clave en ~/.lucy/config.json.\n"
             "• Decir la hora, fecha, batería y espacio libre.\n"
             "• Preparar alarmas y temporizadores (tú guardas la alarma).\n"
             "• Abrir apps instaladas.\n"
-            "• Hablar en voz alta, notificar y copiar (con Termux:API).\n"
+            "• Dictar por micrófono, hablar en voz alta, notificar y copiar (Termux:API).\n"
             "• Ejecutar comandos seguros con ! (por ejemplo: !dumpsys battery).\n"
-            "• Responder con IA si configuras tu clave en ~/.lucy/config.json.\n"
             "No puedo leer chats privados ni saltarme permisos de Android; "
             "para eso se usan reglas de notificación de Buddy."
         )
@@ -341,7 +390,75 @@ def handle_local(text, cfg):
             "ayudo a redactarlo; o configuramos una regla de notificación en Buddy."
         )
 
-    return ai_reply(cfg, t)
+    return ai_reply(cfg, t, image_path)
+
+
+WEB_UI = r"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lucy 🤍</title>
+<style>
+:root{--bg:#131314;--card:#1e1f20;--bar:#282a2c;--txt:#e3e3e3;--accent:#a8c7fa;--me:#303134}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.55 system-ui,-apple-system,Roboto,sans-serif;display:flex;flex-direction:column;height:100vh}
+header{padding:14px 18px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #2d2e30}
+.logo{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#a8c7fa,#c58af9,#f28b82);display:grid;place-items:center;font-size:18px}
+h1{font-size:17px;font-weight:500;margin:0;flex:1}
+.badge{font-size:11px;padding:4px 9px;border-radius:99px;background:#1f3a2c;color:#81c995}
+button{border:0;background:transparent;color:var(--txt);cursor:pointer;font-size:14px;border-radius:99px;padding:8px 10px}
+button:hover{background:#303134}
+#chat{flex:1;overflow:auto;padding:20px 16px;display:flex;flex-direction:column;gap:14px;max-width:820px;width:100%;margin:auto}
+.msg{display:flex;gap:12px;align-items:flex-start}
+.msg.me{flex-direction:row-reverse}
+.av{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,#a8c7fa,#c58af9);display:grid;place-items:center;font-size:14px;flex:0 0 28px}
+.msg.me .av{background:#3c4043}
+.bubble{background:var(--card);padding:11px 15px;border-radius:18px;white-space:pre-wrap;max-width:78%;word-wrap:break-word}
+.msg.me .bubble{background:var(--me)}
+#chips{display:flex;gap:8px;flex-wrap:wrap;padding:0 16px 10px;max-width:820px;width:100%;margin:auto}
+.chip{background:#1e1f20;border:1px solid #3c4043;border-radius:99px;padding:7px 13px;font-size:13px}
+#bar{max-width:820px;width:100%;margin:0 auto 16px;background:var(--bar);border-radius:26px;padding:6px 8px;display:flex;align-items:center;gap:4px}
+#input{flex:1;background:transparent;border:0;outline:0;color:var(--txt);font:15px inherit;padding:10px 12px}
+#send{background:var(--accent);color:#131314;width:38px;height:38px;display:grid;place-items:center;font-size:18px}
+#send:hover{background:#c2d7fa}
+footer{text-align:center;font-size:11px;color:#9aa0a6;padding-bottom:8px}
+</style></head><body>
+<header><div class="logo">🤍</div><h1>Lucy</h1><span class="badge" id="status">En segundo plano</span><button id="clear" title="Borrar conversación">🗑</button></header>
+<div id="chat"></div>
+<div id="chips">
+<button class="chip">¿Qué hora es?</button>
+<button class="chip">Estado de batería y espacio</button>
+<button class="chip">¿Qué puedes hacer?</button>
+<button class="chip">Prepara una alarma a las 07:30</button>
+</div>
+<div id="bar">
+<button id="mic" title="Dictar (Termux:API)">🎙</button>
+<button id="cam" title="Foto para Gemini Vision">📷</button>
+<input id="input" placeholder="Escribe a Lucy…" autocomplete="off">
+<button id="send" title="Enviar">➤</button>
+</div>
+<footer>Lucy v__VER__ · Termux · /health · /ask · privacidad local</footer>
+<script>
+const chat=document.getElementById('chat'), inp=document.getElementById('input');
+function add(role,text){const d=document.createElement('div');d.className='msg'+(role==='me'?' me':'');
+d.innerHTML='<div class="av">'+(role==='me'?'🧸':'🤍')+'</div><div class="bubble"></div>';
+d.querySelector('.bubble').textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d;}
+async function send(t){t=(t||inp.value).trim();if(!t)return;inp.value='';add('me',t);
+const wait=add('ai','Pensando…');
+try{const r=await fetch('/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t,speak:__SPK__})});
+const j=await r.json();wait.querySelector('.bubble').textContent=j.reply||j.error||'(sin respuesta)';}
+catch(e){wait.querySelector('.bubble').textContent='No pude conectar: '+e;}}
+document.getElementById('send').onclick=()=>send();
+inp.onkeydown=e=>{if(e.key==='Enter')send();};
+document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>send(c.textContent));
+document.getElementById('clear').onclick=async()=>{await fetch('/clear',{method:'POST'});chat.innerHTML='';};
+document.getElementById('mic').onclick=async()=>{add('ai','Escuchando… (dictado de Termux:API)');
+const r=await fetch('/stt');const j=await r.json();chat.lastChild.querySelector('.bubble').textContent=j.text||j.error||'(sin texto)';
+if(j.text)inp.value=j.text;};
+document.getElementById('cam').onclick=async()=>{const w=add('ai','Abriendo la cámara y mirando la foto…');
+const r=await fetch('/camera',{method:'POST'});const j=await r.json();
+w.querySelector('.bubble').textContent=j.reply||j.error||'(sin respuesta)';};
+fetch('/health').then(r=>r.json()).then(j=>{document.getElementById('status').textContent='Activa · '+j.engine;});
+</script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -356,38 +473,84 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_html(self, text):
+        data = text.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         cfg = load_config()
-        if parsed.path == "/health":
+        if parsed.path in ("/", "/index.html"):
+            ui = WEB_UI.replace("__VER__", VERSION)
+            ui = ui.replace("__SPK__", "true" if cfg.get("voice") else "false")
+            self.send_html(ui)
+        elif parsed.path == "/health":
             self.send_json(200, {
-                "ok": True, "name": "Lucy v2.0 (Termux)", "version": VERSION,
+                "ok": True, "name": "Lucy v%s (Termux)" % VERSION, "version": VERSION,
                 "pid": os.getpid(), "uptime_s": int(time.time() - STARTED),
-                "engine": cfg.get("engine", "local"),
+                "engine": cfg.get("engine", "gemini"),
+                "gemini_configured": bool(cfg.get("gemini_key")),
+                "turns": len(load_history()) // 2,
                 "wake_lock_tool": has_termux_tool("termux-wake-lock"),
                 "notification_tool": has_termux_tool("termux-notification"),
+                "stt_tool": has_termux_tool("termux-speech-to-text"),
+                "camera_tool": has_termux_tool("termux-camera-photo"),
             })
         elif parsed.path == "/ask":
             q = urllib.parse.parse_qs(parsed.query).get("text", [""])[0]
             self.send_json(200, {"reply": handle_local(q, cfg)})
+        elif parsed.path == "/history":
+            self.send_json(200, {"messages": load_history()})
+        elif parsed.path == "/stt":
+            if not has_termux_tool("termux-speech-to-text"):
+                self.send_json(200, {"text": "", "error": "Instala Termux:API para dictar por voz"})
+                return
+            ok, out = run("termux-speech-to-text", timeout=30)
+            self.send_json(200, {"text": out.strip() if ok else "", "error": "" if ok else out})
         elif parsed.path == "/stop":
             self.send_json(200, {"ok": True, "stopping": True})
             threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
         else:
-            self.send_json(404, {"error": "Ruta no encontrada. Usa /health o /ask?text=..."})
+            self.send_json(404, {"error": "Ruta no encontrada. Usa /, /health o /ask?text=..."})
 
     def do_POST(self):
-        if urllib.parse.urlparse(self.path).path != "/ask":
-            self.send_json(404, {"error": "Ruta no encontrada"})
-            return
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        path = urllib.parse.urlparse(self.path).path
+        cfg = load_config()
+        if path == "/ask":
+            try:
+                body = self.read_json()
+            except Exception as e:
+                self.send_json(400, {"error": str(e)})
+                return
             text = str(body.get("text", ""))
-        except Exception as e:
-            self.send_json(400, {"error": str(e)})
-            return
-        self.send_json(200, {"reply": handle_local(text, load_config())})
+            reply = handle_local(text, cfg, body.get("image"))
+            if body.get("speak") or cfg.get("voice"):
+                speak(reply)
+            self.send_json(200, {"reply": reply})
+        elif path == "/clear":
+            save_history([])
+            self.send_json(200, {"ok": True})
+        elif path == "/camera":
+            if not has_termux_tool("termux-camera-photo"):
+                self.send_json(200, {"error": "Instala Termux:API para usar la cámara"})
+                return
+            img = os.path.join(HOME, ".lucy", "foto.jpg")
+            ok, out = run("termux-camera-photo -f %s" % img, timeout=60)
+            if not ok or not os.path.isfile(img):
+                self.send_json(200, {"error": "No se pudo tomar la foto: " + out})
+                return
+            self.send_json(200, {"reply": handle_local(
+                "¿Qué ves en esta imagen, mi amor?", cfg, img)})
+        else:
+            self.send_json(404, {"error": "Ruta no encontrada"})
 
 
 def main():
